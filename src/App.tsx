@@ -53,6 +53,7 @@ import {
 import { acceptJob, getAdminStats, getJobs, getWorkers, postJob, rejectJob } from "./lib/api";
 import { rankJobsForWorker, rankWorkers, scoreWorker, type MatchBreakdown } from "./lib/matching";
 import type { AdminStats, Job, Skill, Worker } from "./types";
+import { authApi, type AuthRole, type AuthUser } from "./lib/auth";
 
 type Role = "landing" | "worker" | "employer" | "admin";
 type Language = "en" | "kn" | "hi";
@@ -419,7 +420,7 @@ function Landing({
             </p>
           </div>
           <div className="space-y-3">
-            {roles.map(({ role, label, note, icon: RoleIcon, color }) => (
+            {roles.filter(({ role }) => role !== "admin").map(({ role, label, note, icon: RoleIcon, color }) => (
               <button
                 key={role}
                 onClick={() => onRole(role)}
@@ -443,6 +444,35 @@ function Landing({
       </div>
     </main>
   );
+}
+
+function AuthScreen({ role, onBack, onAuthenticated }: { role: AuthRole; onBack: () => void; onAuthenticated: (user: AuthUser) => void }) {
+  const [registering, setRegistering] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [values, setValues] = useState<Record<string, string>>({ role });
+  const set = (key: string) => (event: React.ChangeEvent<HTMLInputElement>) => setValues((old) => ({ ...old, [key]: event.target.value }));
+  const fields: [string, string, string?][] = registering
+    ? [["full_name", "Full name"], ["email", "Email address", "email"], ["phone", "Phone number", "tel"], ["password", "Password (12+ characters)", "password"], ["confirm_password", "Confirm password", "password"], ...(role === "worker" ? [["location", "Your location"], ["primary_skill", "Primary skill"]] as [string,string][] : [["business_name", "Business / company name"], ["business_location", "Business location"]] as [string,string][])]
+    : [["email", "Email address", "email"], ["password", "Password", "password"]];
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault(); setError(""); setBusy(true);
+    try {
+      if (registering) { await authApi.register({ ...values, role }); setRegistering(false); setValues((old) => ({ ...old, password: "", confirm_password: "" })); }
+      else { const result = await authApi.login(values.email ?? "", values.password ?? ""); onAuthenticated(result.user); }
+    } catch (e) { setError(e instanceof Error ? e.message : "Unable to connect. Please try again."); }
+    finally { setBusy(false); }
+  };
+  return <main className="min-h-screen bg-[#FFFBF5] px-5 py-8"><div className="mx-auto max-w-md">
+    <button onClick={onBack} className="mb-5 min-h-11 font-bold text-[#2B2D6E]">← Back</button>
+    <section className="rounded-3xl bg-white p-6 shadow-lg ring-1 ring-[#E7E0D7] sm:p-8">
+      <div className="mb-6"><p className="font-bold text-[#8A5700]">ShramSaathi · {role === "worker" ? "Worker" : "Employer"}</p><h1 className="mt-2 text-3xl font-black text-[#2B2D6E]">{registering ? "Create your account" : "Welcome back"}</h1><p className="mt-2 text-sm font-medium text-[#777184]">{registering ? "Create a secure account to get started." : "Sign in to continue to your dashboard."}</p></div>
+      <form onSubmit={submit} className="space-y-4">{fields.map(([key, label, type]) => <label key={key} className="block text-sm font-bold text-[#373346]">{label}<input required type={type ?? "text"} minLength={key.includes("password") ? 12 : undefined} autoComplete={key === "password" ? (registering ? "new-password" : "current-password") : key === "email" ? "email" : undefined} value={values[key] ?? ""} onChange={set(key)} className="mt-1 min-h-12 w-full rounded-xl border-2 border-[#E7E0D7] px-3 outline-none focus:border-[#2B2D6E]" /></label>)}
+        {error && <p role="alert" className="rounded-xl bg-[#FFF1EF] p-3 text-sm font-bold text-[#B42318]">{error}</p>}
+        <Button type="submit" disabled={busy} className="w-full">{busy ? "Please wait…" : registering ? "Create account" : "Sign in"}</Button>
+      </form>
+      <p className="mt-5 text-center text-sm font-semibold text-[#625D67]">{registering ? "Already have an account?" : "New to ShramSaathi?"} <button onClick={() => { setError(""); setRegistering(!registering); }} className="font-black text-[#2B2D6E] underline">{registering ? "Sign in" : "Create account"}</button></p>
+    </section></div></main>;
 }
 
 type ProfileDraft = {
@@ -1713,6 +1743,9 @@ function AdminDashboard({
 
 export default function App() {
   const [role, setRole] = useState<Role>("landing");
+  const [authRole, setAuthRole] = useState<AuthRole | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [language, setLanguage] = useState<Language>("en");
   const [profile, setProfile] = useState<ProfileDraft | null>(() => {
     try {
@@ -1722,17 +1755,32 @@ export default function App() {
     }
   });
   const [showSetup, setShowSetup] = useState(false);
+  useEffect(() => {
+    let active = true;
+    authApi.me().catch(() => authApi.refresh().then((result) => result.user)).then((user) => {
+      if (active) { setAuthUser(user); setRole(user.role); }
+    }).catch(() => {}).finally(() => { if (active) setAuthReady(true); });
+    return () => { active = false; };
+  }, []);
   const chooseRole = (next: Role) => {
+    if (next === "worker" || next === "employer") { setAuthRole(next); return; }
     setRole(next);
-    if (next === "worker" && !profile) setShowSetup(true);
   };
   const exit = () => {
+    if (authUser) void authApi.logout().catch(() => {});
+    setAuthUser(null);
     setRole("landing");
+    setAuthRole(null);
     setShowSetup(false);
   };
+  if (!authReady) return <main className="grid min-h-screen place-items-center bg-[#FFFBF5] font-bold text-[#2B2D6E]">Checking your session…</main>;
+  if (authRole && !authUser) return <AuthScreen role={authRole} onBack={() => setAuthRole(null)} onAuthenticated={(user) => {
+    setAuthUser(user); setRole(user.role); setAuthRole(null);
+    if (user.role === "worker" && !profile) setShowSetup(true);
+  }} />;
   if (role === "landing")
     return <Landing language={language} setLanguage={setLanguage} onRole={chooseRole} />;
-  if (role === "worker" && (showSetup || !profile))
+  if (role === "worker" && authUser?.role === "worker" && (showSetup || !profile))
     return (
       <WorkerSetup
         language={language}
@@ -1745,11 +1793,12 @@ export default function App() {
         }}
       />
     );
-  if (role === "worker" && profile)
+  if (role === "worker" && authUser?.role === "worker" && profile)
     return (
       <WorkerApp language={language} setLanguage={setLanguage} profile={profile} onExit={exit} />
     );
-  if (role === "employer")
+  if (role === "employer" && authUser?.role === "employer")
     return <EmployerApp language={language} setLanguage={setLanguage} onExit={exit} />;
+  if (role !== "admin") { setRole("landing"); return <Landing language={language} setLanguage={setLanguage} onRole={chooseRole} />; }
   return <AdminDashboard language={language} setLanguage={setLanguage} onExit={exit} />;
 }

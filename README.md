@@ -70,7 +70,7 @@ The app shows each factor's contribution and a plain-language reason (for exampl
 | AI/ML | Python AI/ML libraries (related-skill identification) |
 | Tools | VS Code, GitHub |
 
-**Current status:** the frontend prototype runs on mock data (stored in `src/data/` and the browser's localStorage), including a working matching function. All data access goes through a single module, `src/lib/api.ts`, so it can be pointed at the Flask/FastAPI backend later without rewriting the UI.
+**Current status:** the frontend prototype runs on mock job data (stored in `src/data/` and the browser's localStorage), including a working matching function. Authentication now uses the FastAPI backend described below; account credentials and auth tokens are never stored in browser localStorage.
 
 ## Getting started
 
@@ -116,13 +116,43 @@ shramsaathi/
 
 The exact layout may differ slightly depending on how the project was generated.
 
-## Connecting a backend (planned)
+## Authentication setup
 
-1. Build the Flask/FastAPI service with endpoints such as `GET /api/jobs`, `POST /api/jobs`, `GET /api/workers` and `POST /api/ratings`
-2. Enable CORS for the frontend origin
-3. Create a `.env` file in the frontend root with `VITE_API_URL=http://localhost:8000`
-4. Replace the mock implementations in `src/lib/api.ts` with `fetch` calls to those endpoints
-5. Move the matching logic to Python on the server, or call it from the API
+Authentication is a FastAPI service in `backend/`, backed by PostgreSQL and SQLAlchemy. Start PostgreSQL and create a `shramsaathi` database. Then:
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+Set the backend environment values from the root `.env.example` (use a unique random `JWT_SECRET_KEY` of at least 32 characters; set `COOKIE_SECURE=true` behind HTTPS). Example local settings are `DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/shramsaathi`, `COOKIE_SECURE=false`, `FRONTEND_ORIGINS=http://localhost:5173,http://localhost:8443`. Configure them in the shell or a private `backend/.env`; secrets are not committed and the service does not automatically load dotenv files.
+
+```powershell
+alembic -c alembic.ini upgrade head
+uvicorn app.main:app --reload --port 8000
+```
+
+In the frontend, set `VITE_API_URL=http://localhost:8000` in `.env.local`, then run the normal Vite dev server. CORS origins must exactly match the frontend origin. For production use HTTPS, `COOKIE_SECURE=true`, and a suitable `COOKIE_SAMESITE` policy. The frontend sends cookies with `credentials: include`.
+
+### Auth API
+
+- `POST /api/auth/register` — creates user and role profile as one transaction; role is `worker` or `employer`.
+- `POST /api/auth/login` — accepts email/password; returns user info and sets HttpOnly access and refresh cookies.
+- `POST /api/auth/logout` — revokes the current refresh session and clears cookies.
+- `POST /api/auth/refresh` — rotates one-time refresh tokens and issues a new access token.
+- `GET /api/auth/me` — returns the authenticated user.
+- `GET, PUT /api/workers/me` — worker profile, worker role required.
+- `GET, PUT /api/employers/me` — employer profile, employer role required.
+
+Interactive API documentation is available at `/docs` while the backend runs. Auth endpoints are rate-limited. Access tokens last 15 minutes; refresh sessions last 14 days by default.
+
+### Migrations and tests
+
+Apply schema changes with `alembic -c alembic.ini upgrade head`; inspect pending migration differences with `alembic -c alembic.ini revision --autogenerate -m "description"` and review generated files before applying. Run backend tests from `backend/` with `pytest`. Frontend production build: `npm run build` from the repository root.
+
+The remaining job, matching, rating, complaint and admin demo data routes still use the existing mock implementation in `src/lib/api.ts`; only authentication and role-specific profile APIs are connected to the new backend.
 
 ## Trust, safety and data protection
 
