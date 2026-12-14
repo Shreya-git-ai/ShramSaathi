@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from . import auth, models, schemas
@@ -55,7 +55,7 @@ def refresh(request: Request, response: Response, db: Session=Depends(get_db)):
         claims=jwt.decode(token or "",auth.SECRET,algorithms=[auth.ALGORITHM]); jti=claims["jti"]
         if claims.get("type")!="refresh": raise ValueError()
     except (jwt.PyJWTError,KeyError,ValueError): auth.clear_cookies(response); raise HTTPException(401,"Invalid or expired refresh session")
-    session=db.get(models.RefreshSession,jti); user=db.get(models.User,int(claims["sub"]))
+    session=db.scalar(select(models.RefreshSession).where(models.RefreshSession.jti==jti).with_for_update()); user=db.get(models.User,int(claims["sub"]))
     expires_at = session.expires_at.replace(tzinfo=timezone.utc) if session and session.expires_at.tzinfo is None else (session.expires_at if session else None)
     if not session or session.user_id!=int(claims["sub"]) or expires_at<=datetime.now(timezone.utc) or not user or not user.is_active:
         if session: db.delete(session); db.commit()
@@ -97,6 +97,11 @@ def haversine(lat1, lon1, lat2, lon2):
     a = sin((p2-p1)/2)**2 + cos(p1)*cos(p2)*sin(radians(lon2-lon1)/2)**2
     return 6371 * 2 * asin(sqrt(a))
 
+def accepted_worker_count(db, job_id):
+    applications=db.scalar(select(func.count()).select_from(models.JobApplication).where(models.JobApplication.job_id==job_id,models.JobApplication.status=="accepted")) or 0
+    requests=db.scalar(select(func.count()).select_from(models.HiringRequest).where(models.HiringRequest.job_id==job_id,models.HiringRequest.status=="accepted")) or 0
+    return applications+requests
+
 def match_worker(db, job, user):
     p=user.worker_profile
     job_skills={s.casefold() for s in job.skills}; worker_skills={s.casefold() for s in p.skills}
@@ -109,7 +114,7 @@ def match_worker(db, job, user):
         distance_score=max(0,1-distance/max(1,p.max_travel_km))
     else: distance_score=.5
     wage=1 if job.wage>=p.expected_wage else job.wage/max(1,p.expected_wage)
-    available=1 if not p.availability or job.start_date.isoformat() in p.availability.split(",") else 0
+    available=1 if job.start_date.isoformat() in p.availability.split(",") else .5 if not p.availability else 0
     rating_value=db.scalar(select(func.avg(models.Rating.stars)).where(models.Rating.to_user_id==user.id))
     rating_score=(float(rating_value)/5) if rating_value is not None else .5
     score=round(100*(skill*.35+distance_score*.25+wage*.15+available*.15+rating_score*.1))
@@ -127,22 +132,32 @@ def job_out(job, db, worker=None):
     if worker and worker.latitude is not None and worker.longitude is not None and job.latitude is not None and job.longitude is not None:
         distance = round(haversine(worker.latitude, worker.longitude, job.latitude, job.longitude), 1)
     application = db.scalar(select(models.JobApplication).where(models.JobApplication.job_id==job.id, models.JobApplication.worker_id==worker.user_id)) if worker else None
+    request = db.scalar(select(models.HiringRequest).where(models.HiringRequest.job_id==job.id, models.HiringRequest.worker_id==worker.user_id)) if worker else None
     avg_rating=db.scalar(select(func.avg(models.Rating.stars)).where(models.Rating.to_user_id==job.employer_id))
     result={"id":str(job.id),"title":job.title,"description":job.description,"skills":job.skills,"location":job.location,"latitude":job.latitude,"longitude":job.longitude,"wage":job.wage,"date":job.start_date.isoformat(),"duration":job.duration,"workers_needed":job.workers_needed,"status":job.status,"employer_id":str(job.employer_id),"employer_name":profile.business_name if profile else employer.full_name,"employer_rating":round(float(avg_rating),1) if avg_rating is not None else None,"employer_verified":bool(profile and profile.verification_status=="verified"),"distance_km":distance,"application_status":application.status if application else None}
-    if worker and job.status!="completed" and application and application.status=="pending": result["status"]="applied"
-    if worker and job.status!="completed" and application and application.status=="accepted": result["status"]="Worker accepted"
     if worker:
         user=db.get(models.User,worker.user_id)
-        request=db.scalar(select(models.HiringRequest).where(models.HiringRequest.job_id==job.id,models.HiringRequest.worker_id==user.id))
-        if job.status!="completed" and request and request.status=="accepted": result["status"]="Worker accepted"
+        assigned=bool((application and application.status=="accepted") or (request and request.status=="accepted"))
+        if job.status=="completed": result["status"]="Completed" if assigned else "Unavailable"
+        elif assigned: result["status"]="Worker accepted"
+        elif application and application.status=="pending": result["status"]="Applied"
+        elif application and application.status=="rejected": result["status"]="Application rejected"
+        elif request and request.status=="pending": result["status"]="Request pending"
+        elif accepted_worker_count(db,job.id)>=job.workers_needed: result["status"]="Full"
+        elif job.status=="in_progress": result["status"]="Hiring"
         score,factors,explanation=match_worker(db,job,user)
         result.update(match_score=score,match_factors=factors,match_explanation=explanation)
     return result
 
 @app.get("/api/jobs")
 def list_jobs(user: models.User=Depends(auth.current_user), db: Session=Depends(get_db)):
+    if user.role not in ("worker","employer"): raise HTTPException(403,"Insufficient permissions")
     query=select(models.Job).where(models.Job.employer_id==user.id) if user.role=="employer" else select(models.Job).where(models.Job.status.in_(["open","in_progress","completed"]))
-    if user.role=="worker": query=query.where(~select(models.JobDismissal.id).where(models.JobDismissal.job_id==models.Job.id,models.JobDismissal.worker_id==user.id).exists())
+    if user.role=="worker":
+        accepted_application=select(models.JobApplication.id).where(models.JobApplication.job_id==models.Job.id,models.JobApplication.worker_id==user.id,models.JobApplication.status=="accepted").exists()
+        accepted_request=select(models.HiringRequest.id).where(models.HiringRequest.job_id==models.Job.id,models.HiringRequest.worker_id==user.id,models.HiringRequest.status=="accepted").exists()
+        query=query.where(or_(models.Job.status!="completed",accepted_application,accepted_request))
+        query=query.where(~select(models.JobDismissal.id).where(models.JobDismissal.job_id==models.Job.id,models.JobDismissal.worker_id==user.id).exists())
     worker=user.worker_profile if user.role=="worker" else None
     jobs=db.scalars(query.order_by(models.Job.created_at.desc())).all()
     return [job_out(job,db,worker) for job in jobs]
@@ -154,7 +169,7 @@ def create_job(data: schemas.JobIn, user: models.User=Depends(auth.require_role(
 
 @app.put("/api/jobs/{job_id}")
 def edit_job(job_id: int, data: schemas.JobIn, user: models.User=Depends(auth.require_role("employer")), db: Session=Depends(get_db)):
-    job=db.get(models.Job,job_id)
+    job=db.scalar(select(models.Job).where(models.Job.id==job_id).with_for_update())
     if not job or job.employer_id!=user.id: raise HTTPException(404,"Job not found")
     if job.status!="open": raise HTTPException(409,"Only open jobs can be edited")
     for key,value in data.model_dump().items(): setattr(job,key,value)
@@ -162,10 +177,10 @@ def edit_job(job_id: int, data: schemas.JobIn, user: models.User=Depends(auth.re
 
 @app.patch("/api/jobs/{job_id}/status")
 def set_job_status(job_id: int, data: schemas.JobStatusIn, user: models.User=Depends(auth.require_role("employer")), db: Session=Depends(get_db)):
-    job=db.get(models.Job,job_id)
+    job=db.scalar(select(models.Job).where(models.Job.id==job_id).with_for_update())
     if not job or job.employer_id!=user.id: raise HTTPException(404,"Job not found")
     if data.status=="cancelled":
-        if job.status not in ("open","in_progress"): raise HTTPException(409,"This job cannot be cancelled")
+        if job.status!="open": raise HTTPException(409,"Only open jobs can be cancelled")
         job.status="cancelled"
     elif job.status=="cancelled": job.status="open"
     else: raise HTTPException(409,"Only cancelled jobs can be reopened")
@@ -173,24 +188,34 @@ def set_job_status(job_id: int, data: schemas.JobStatusIn, user: models.User=Dep
 
 @app.post("/api/jobs/{job_id}/applications", status_code=201)
 def apply_job(job_id: int, user: models.User=Depends(auth.require_role("worker")), db: Session=Depends(get_db)):
-    job=db.get(models.Job,job_id)
-    if not job or job.status!="open": raise HTTPException(404,"Job is not open")
-    if db.scalar(select(models.JobApplication).where(models.JobApplication.job_id==job_id,models.JobApplication.worker_id==user.id)) or db.scalar(select(models.HiringRequest).where(models.HiringRequest.job_id==job_id,models.HiringRequest.worker_id==user.id)): raise HTTPException(409,"You have already applied or received a hiring request")
-    application=models.JobApplication(job_id=job_id,worker_id=user.id); db.add(application); db.commit(); db.refresh(application)
+    job=db.scalar(select(models.Job).where(models.Job.id==job_id).with_for_update())
+    if not job or job.status not in ("open","in_progress"): raise HTTPException(404,"Job is not accepting workers")
+    existing=db.scalar(select(models.JobApplication).where(models.JobApplication.job_id==job_id,models.JobApplication.worker_id==user.id))
+    if accepted_worker_count(db,job.id)>=job.workers_needed: raise HTTPException(409,"No worker positions remain")
+    if existing and existing.status=="withdrawn":
+        existing.status="pending"; existing.created_at=datetime.now(timezone.utc); db.commit(); return {"id":existing.id,"status":existing.status}
+    if existing or db.scalar(select(models.HiringRequest).where(models.HiringRequest.job_id==job_id,models.HiringRequest.worker_id==user.id,models.HiringRequest.status.in_(["pending","accepted"]))): raise HTTPException(409,"You have already applied or received an active hiring request")
+    application=models.JobApplication(job_id=job_id,worker_id=user.id); db.add(application)
+    try: db.commit()
+    except IntegrityError: db.rollback(); raise HTTPException(409,"You have already applied for this job")
+    db.refresh(application)
     return {"id":application.id,"status":application.status}
 
 @app.delete("/api/jobs/{job_id}/applications")
 def withdraw_application(job_id: int, user: models.User=Depends(auth.require_role("worker")), db: Session=Depends(get_db)):
-    a=db.scalar(select(models.JobApplication).where(models.JobApplication.job_id==job_id,models.JobApplication.worker_id==user.id))
+    a=db.scalar(select(models.JobApplication).where(models.JobApplication.job_id==job_id,models.JobApplication.worker_id==user.id).with_for_update())
     if a:
         if a.status!="pending": raise HTTPException(409,"Only pending applications can be withdrawn")
         a.status="withdrawn"; db.commit(); return {"status":a.status}
-    job=db.get(models.Job,job_id)
-    if not job or job.status!="open": raise HTTPException(404,"Open job not found")
+    job=db.scalar(select(models.Job).where(models.Job.id==job_id).with_for_update())
+    if not job or job.status not in ("open","in_progress"): raise HTTPException(404,"Active job not found")
+    dismissal=db.scalar(select(models.JobDismissal).where(models.JobDismissal.job_id==job_id,models.JobDismissal.worker_id==user.id))
+    if dismissal: return {"status":"dismissed"}
     db.add(models.JobDismissal(job_id=job_id,worker_id=user.id)); db.commit(); return {"status":"dismissed"}
 
 @app.get("/api/applications")
 def list_applications(user: models.User=Depends(auth.current_user), db: Session=Depends(get_db)):
+    if user.role not in ("worker","employer"): raise HTTPException(403,"Insufficient permissions")
     query=select(models.JobApplication).join(models.Job).where(models.Job.employer_id==user.id) if user.role=="employer" else select(models.JobApplication).where(models.JobApplication.worker_id==user.id)
     result=[]
     for a in db.scalars(query).all():
@@ -201,6 +226,7 @@ def list_applications(user: models.User=Depends(auth.current_user), db: Session=
 
 @app.get("/api/hiring-requests")
 def list_hiring_requests(user: models.User=Depends(auth.current_user), db: Session=Depends(get_db)):
+    if user.role not in ("worker","employer"): raise HTTPException(403,"Insufficient permissions")
     query=select(models.HiringRequest).where(models.HiringRequest.worker_id==user.id) if user.role=="worker" else select(models.HiringRequest).join(models.Job).where(models.Job.employer_id==user.id)
     result=[]
     for req in db.scalars(query.order_by(models.HiringRequest.created_at.desc())).all():
@@ -210,9 +236,10 @@ def list_hiring_requests(user: models.User=Depends(auth.current_user), db: Sessi
 
 @app.post("/api/jobs/{job_id}/hiring-requests",status_code=201)
 def send_hiring_request(job_id:int,data:schemas.HiringRequestIn,user:models.User=Depends(auth.require_role("employer")),db:Session=Depends(get_db)):
-    job=db.get(models.Job,job_id); worker=db.get(models.User,data.worker_id)
-    if not job or job.employer_id!=user.id or job.status!="open": raise HTTPException(404,"Open job not found")
+    job=db.scalar(select(models.Job).where(models.Job.id==job_id).with_for_update()); worker=db.get(models.User,data.worker_id)
+    if not job or job.employer_id!=user.id or job.status not in ("open","in_progress"): raise HTTPException(404,"Active job not found")
     if not worker or worker.role!="worker" or not worker.worker_profile: raise HTTPException(404,"Worker not found")
+    if accepted_worker_count(db,job.id)>=job.workers_needed: raise HTTPException(409,"No worker positions remain")
     if db.scalar(select(models.JobApplication).where(models.JobApplication.job_id==job_id,models.JobApplication.worker_id==worker.id)): raise HTTPException(409,"This worker already has an application for the job")
     if db.scalar(select(models.HiringRequest).where(models.HiringRequest.job_id==job_id,models.HiringRequest.worker_id==worker.id)): raise HTTPException(409,"A request already exists")
     request=models.HiringRequest(job_id=job_id,worker_id=worker.id); db.add(request)
@@ -222,7 +249,7 @@ def send_hiring_request(job_id:int,data:schemas.HiringRequestIn,user:models.User
 
 @app.patch("/api/hiring-requests/{request_id}")
 def decide_hiring_request(request_id:int,data:schemas.HiringDecisionIn,user:models.User=Depends(auth.require_role("worker")),db:Session=Depends(get_db)):
-    req=db.get(models.HiringRequest,request_id); job=db.get(models.Job,req.job_id) if req else None
+    req=db.scalar(select(models.HiringRequest).where(models.HiringRequest.id==request_id).with_for_update()); job=db.get(models.Job,req.job_id) if req else None
     if not req or req.worker_id!=user.id or not job: raise HTTPException(404,"Hiring request not found")
     if req.status!="pending": raise HTTPException(409,"Request has already been decided")
     if data.status=="accepted":
@@ -236,7 +263,7 @@ def decide_hiring_request(request_id:int,data:schemas.HiringDecisionIn,user:mode
 
 @app.patch("/api/applications/{application_id}")
 def update_application(application_id: int, data: schemas.ApplicationStatusIn, user: models.User=Depends(auth.require_role("employer")), db: Session=Depends(get_db)):
-    a=db.get(models.JobApplication,application_id); job=db.scalar(select(models.Job).where(models.Job.id==a.job_id).with_for_update()) if a else None
+    a=db.scalar(select(models.JobApplication).where(models.JobApplication.id==application_id).with_for_update()); job=db.scalar(select(models.Job).where(models.Job.id==a.job_id).with_for_update()) if a else None
     if not a or not job or job.employer_id!=user.id: raise HTTPException(404,"Application not found")
     if a.status!="pending": raise HTTPException(409,"Application has already been decided")
     if data.status=="accepted":
@@ -251,7 +278,7 @@ def update_application(application_id: int, data: schemas.ApplicationStatusIn, u
 
 @app.post("/api/jobs/{job_id}/complete")
 def complete_job(job_id: int, user: models.User=Depends(auth.require_role("employer")), db: Session=Depends(get_db)):
-    job=db.get(models.Job,job_id)
+    job=db.scalar(select(models.Job).where(models.Job.id==job_id).with_for_update())
     if not job or job.employer_id!=user.id: raise HTTPException(404,"Job not found")
     if job.status!="in_progress": raise HTTPException(409,"Only active jobs can be completed")
     job.status="completed"; db.commit(); return {"id":job.id,"status":job.status}
@@ -259,18 +286,22 @@ def complete_job(job_id: int, user: models.User=Depends(auth.require_role("emplo
 @app.get("/api/workers")
 def list_workers(user: models.User=Depends(auth.require_role("employer")), db: Session=Depends(get_db)):
     rows=db.scalars(select(models.User).where(models.User.role=="worker",models.User.is_active.is_(True))).all()
-    return [{"id":str(w.id),"name":w.full_name,"skills":w.worker_profile.skills,"location":w.worker_profile.location,"expected_wage":w.worker_profile.expected_wage,"experience":w.worker_profile.experience,"availability":w.worker_profile.availability,"rating":5,"verified":w.is_verified} for w in rows if w.worker_profile]
+    return [{"id":str(w.id),"name":w.full_name,"skills":w.worker_profile.skills,"location":w.worker_profile.location,"latitude":w.worker_profile.latitude,"longitude":w.worker_profile.longitude,"max_travel_km":w.worker_profile.max_travel_km,"expected_wage":w.worker_profile.expected_wage,"experience":w.worker_profile.experience,"availability":w.worker_profile.availability,"rating":float(db.scalar(select(func.avg(models.Rating.stars)).where(models.Rating.to_user_id==w.id)) or 0),"verified":w.is_verified} for w in rows if w.worker_profile]
 
 @app.get("/api/jobs/{job_id}/matches")
 def matched_workers(job_id: int, user: models.User=Depends(auth.require_role("employer")), db: Session=Depends(get_db)):
     job=db.get(models.Job,job_id)
     if not job or job.employer_id!=user.id: raise HTTPException(404,"Job not found")
-    rows=db.scalars(select(models.User).where(models.User.role=="worker",models.User.is_active.is_(True))).all()
+    already_applied=select(models.JobApplication.id).where(models.JobApplication.job_id==job.id,models.JobApplication.worker_id==models.User.id).exists()
+    already_invited=select(models.HiringRequest.id).where(models.HiringRequest.job_id==job.id,models.HiringRequest.worker_id==models.User.id).exists()
+    if accepted_worker_count(db,job.id)>=job.workers_needed: return []
+    rows=db.scalars(select(models.User).where(models.User.role=="worker",models.User.is_active.is_(True),~already_applied,~already_invited)).all()
     ranked=[]
     for worker in rows:
         if not worker.worker_profile: continue
         score,factors,explanation=match_worker(db,job,worker)
-        ranked.append({"id":str(worker.id),"name":worker.full_name,"skills":worker.worker_profile.skills,"location":worker.worker_profile.location,"expected_wage":worker.worker_profile.expected_wage,"experience":worker.worker_profile.experience,"availability":worker.worker_profile.availability,"rating":None,"verified":worker.is_verified,"match_score":score,"factors":factors,"explanation":explanation})
+        rating=db.scalar(select(func.avg(models.Rating.stars)).where(models.Rating.to_user_id==worker.id))
+        ranked.append({"id":str(worker.id),"name":worker.full_name,"skills":worker.worker_profile.skills,"location":worker.worker_profile.location,"latitude":worker.worker_profile.latitude,"longitude":worker.worker_profile.longitude,"max_travel_km":worker.worker_profile.max_travel_km,"expected_wage":worker.worker_profile.expected_wage,"experience":worker.worker_profile.experience,"availability":worker.worker_profile.availability,"rating":float(rating) if rating is not None else 0,"verified":worker.is_verified,"match_score":score,"factors":factors,"explanation":explanation})
     return sorted(ranked,key=lambda row:row["match_score"],reverse=True)
 
 @app.post("/api/ratings", status_code=201)
@@ -288,6 +319,15 @@ def submit_rating(data: schemas.RatingIn, user: models.User=Depends(auth.current
 
 @app.post("/api/complaints", status_code=201)
 def submit_complaint(data: schemas.ComplaintIn, user: models.User=Depends(auth.current_user), db: Session=Depends(get_db)):
+    if user.role not in ("worker","employer"): raise HTTPException(403,"Insufficient permissions")
+    if data.job_id is not None:
+        job=db.get(models.Job,data.job_id)
+        if not job: raise HTTPException(404,"Job not found")
+        if user.role=="employer": involved=job.employer_id==user.id
+        elif user.role=="worker":
+            involved=bool(db.scalar(select(models.JobApplication.id).where(models.JobApplication.job_id==job.id,models.JobApplication.worker_id==user.id)) or db.scalar(select(models.HiringRequest.id).where(models.HiringRequest.job_id==job.id,models.HiringRequest.worker_id==user.id)))
+        else: involved=False
+        if not involved: raise HTTPException(403,"You are not involved with this job")
     complaint=models.Complaint(user_id=user.id,**data.model_dump()); db.add(complaint); db.commit(); db.refresh(complaint)
     return {"id":complaint.id,"status":complaint.status}
 
@@ -301,6 +341,7 @@ def list_complaints(user: models.User=Depends(auth.current_user), db: Session=De
 def resolve_complaint(complaint_id: int, user: models.User=Depends(auth.require_role("admin")), db: Session=Depends(get_db)):
     complaint=db.get(models.Complaint,complaint_id)
     if not complaint: raise HTTPException(404,"Complaint not found")
+    if complaint.status!="open": raise HTTPException(409,"Complaint has already been resolved")
     complaint.status="resolved"; db.commit(); return {"id":complaint.id,"status":complaint.status}
 
 @app.get("/api/admin/stats")
@@ -324,4 +365,5 @@ def admin_verify_user(user_id:int,data:schemas.VerificationIn,user:models.User=D
 def my_ratings(user:models.User=Depends(auth.current_user),db:Session=Depends(get_db)):
     rows=db.scalars(select(models.Rating).where(models.Rating.to_user_id==user.id).order_by(models.Rating.id.desc())).all()
     average=db.scalar(select(func.avg(models.Rating.stars)).where(models.Rating.to_user_id==user.id))
-    return {"average":round(float(average),2) if average is not None else None,"count":len(rows),"ratings":[{"id":r.id,"job_id":r.job_id,"from_user_id":r.from_user_id,"stars":r.stars,"comment":r.comment} for r in rows]}
+    given=db.scalars(select(models.Rating).where(models.Rating.from_user_id==user.id)).all()
+    return {"average":round(float(average),2) if average is not None else None,"count":len(rows),"ratings":[{"id":r.id,"job_id":r.job_id,"from_user_id":r.from_user_id,"stars":r.stars,"comment":r.comment} for r in rows],"given":[{"job_id":r.job_id,"to_user_id":r.to_user_id} for r in given]}

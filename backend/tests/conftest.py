@@ -15,14 +15,19 @@ TestingSession = sessionmaker(bind=engine, autoflush=False, expire_on_commit=Fal
 
 @pytest.fixture
 def client():
+    limiter_enabled = app.state.limiter.enabled
+    app.state.limiter.enabled = False
+    app.state.limiter._storage.reset()
     Base.metadata.create_all(engine)
     def override_db():
         db=TestingSession()
         try: yield db
         finally: db.close()
     app.dependency_overrides[get_db]=override_db
-    with TestClient(app) as c: yield c
-    app.dependency_overrides.clear(); Base.metadata.drop_all(engine)
+    try:
+        with TestClient(app) as c: yield c
+    finally:
+        app.dependency_overrides.clear(); Base.metadata.drop_all(engine); app.state.limiter._storage.reset(); app.state.limiter.enabled = limiter_enabled
 
 def worker(email="worker@example.com", phone="+919876543210"):
     return {"full_name":"Test Worker","email":email,"phone":phone,"password":"StrongPass123!","confirm_password":"StrongPass123!","role":"worker","location":"Hebbal","primary_skill":"Mason"}

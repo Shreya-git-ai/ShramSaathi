@@ -33,7 +33,7 @@ export type Worker = {
   availableDates: string[];
   phone: string;
   matchScore?: number;
-  matchFactors?: { skill: number; distance: number; wage: number; availability: number; rating: number; distanceKm: number };
+  matchFactors?: { skill: number; distance: number; wage: number; availability: number; rating: number; distanceKm: number | null };
   matchExplanation?: string;
 };
 
@@ -46,7 +46,7 @@ export type Employer = {
   phone: string;
 };
 
-export type JobStatus = "Open" | "Applied" | "Worker accepted" | "In progress" | "Completed" | "Cancelled";
+export type JobStatus = "Open" | "Hiring" | "Full" | "Request pending" | "Applied" | "Application rejected" | "Worker accepted" | "In progress" | "Completed" | "Cancelled";
 
 export type Job = {
   id: string;
@@ -63,7 +63,7 @@ export type Job = {
   employerVerified: boolean;
   description: string;
   matchScore?: number;
-  matchFactors?: { skill: number; distance: number; wage: number; availability: number; rating: number; distanceKm: number };
+  matchFactors?: { skill: number; distance: number; wage: number; availability: number; rating: number; distanceKm: number | null };
   matchExplanation?: string;
   status: JobStatus;
 };

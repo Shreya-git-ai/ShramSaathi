@@ -18,7 +18,7 @@ export type MatchBreakdown = {
   wage: number;
   availability: number;
   rating: number;
-  distanceKm: number;
+  distanceKm: number | null;
 };
 
 const clamp = (value: number) => Math.max(0, Math.min(1, value));

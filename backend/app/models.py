@@ -1,5 +1,5 @@
-from datetime import datetime, timezone
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, JSON
+from datetime import date, datetime, timezone
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .database import Base
 
@@ -57,6 +57,7 @@ class RefreshSession(Base):
 
 class Job(Base):
     __tablename__ = "jobs"
+    __table_args__ = (CheckConstraint("status IN ('open','in_progress','completed','cancelled')", name="ck_jobs_status"), CheckConstraint("wage > 0 AND workers_needed > 0", name="ck_jobs_pay_capacity"))
     id: Mapped[int] = mapped_column(primary_key=True)
     employer_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(160))
@@ -66,7 +67,7 @@ class Job(Base):
     latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     wage: Mapped[int] = mapped_column(Integer)
-    start_date: Mapped[datetime] = mapped_column(Date, index=True)
+    start_date: Mapped[date] = mapped_column(Date, index=True)
     duration: Mapped[str] = mapped_column(String(80))
     workers_needed: Mapped[int] = mapped_column(Integer, default=1)
     status: Mapped[str] = mapped_column(String(20), default="open", index=True)
@@ -74,7 +75,7 @@ class Job(Base):
 
 class JobApplication(Base):
     __tablename__ = "job_applications"
-    __table_args__ = (UniqueConstraint("job_id", "worker_id", name="uq_job_worker_application"),)
+    __table_args__ = (UniqueConstraint("job_id", "worker_id", name="uq_job_worker_application"), CheckConstraint("status IN ('pending','accepted','rejected','withdrawn')", name="ck_job_applications_status"))
     id: Mapped[int] = mapped_column(primary_key=True)
     job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), index=True)
     worker_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
@@ -90,7 +91,7 @@ class JobDismissal(Base):
 
 class HiringRequest(Base):
     __tablename__ = "hiring_requests"
-    __table_args__ = (UniqueConstraint("job_id", "worker_id", name="uq_hiring_request_job_worker"),)
+    __table_args__ = (UniqueConstraint("job_id", "worker_id", name="uq_hiring_request_job_worker"), CheckConstraint("status IN ('pending','accepted','rejected')", name="ck_hiring_requests_status"))
     id: Mapped[int] = mapped_column(primary_key=True)
     job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), index=True)
     worker_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
@@ -99,7 +100,7 @@ class HiringRequest(Base):
 
 class Rating(Base):
     __tablename__ = "ratings"
-    __table_args__ = (UniqueConstraint("job_id", "from_user_id", name="uq_rating_job_from_user"),)
+    __table_args__ = (UniqueConstraint("job_id", "from_user_id", "to_user_id", name="uq_rating_job_from_to_user"), CheckConstraint("stars >= 1 AND stars <= 5", name="ck_ratings_stars"))
     id: Mapped[int] = mapped_column(primary_key=True)
     job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), index=True)
     from_user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
@@ -109,6 +110,7 @@ class Rating(Base):
 
 class Complaint(Base):
     __tablename__ = "complaints"
+    __table_args__ = (CheckConstraint("status IN ('open','resolved')", name="ck_complaints_status"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True)
