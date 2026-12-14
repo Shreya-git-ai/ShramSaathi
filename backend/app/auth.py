@@ -8,12 +8,16 @@ from sqlalchemy.orm import Session
 from .database import get_db
 from .models import RefreshSession, User
 
-SECRET = os.environ.get("JWT_SECRET_KEY", "")
-if len(SECRET) < 32: raise RuntimeError("JWT_SECRET_KEY must be configured with at least 32 characters")
+APP_ENV = os.environ.get("APP_ENV", "development").lower()
+SECRET = os.environ.get("JWT_SECRET_KEY")
+if not SECRET and APP_ENV in {"development", "dev", "local"}:
+    SECRET = "shramsaathi-local-development-secret-key-change-for-shared-use"
+if not SECRET or len(SECRET) < 32:
+    raise RuntimeError("Set JWT_SECRET_KEY to at least 32 characters before starting outside local development")
 ALGORITHM = "HS256"
 ACCESS_MINUTES = int(os.environ.get("ACCESS_TOKEN_MINUTES", "15"))
 REFRESH_DAYS = int(os.environ.get("REFRESH_TOKEN_DAYS", "14"))
-COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "true").lower() == "true"
+COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "false" if APP_ENV in {"development", "dev", "local"} else "true").lower() == "true"
 COOKIE_SAMESITE = os.environ.get("COOKIE_SAMESITE", "lax")
 password_hash = PasswordHash.recommended()
 bearer = HTTPBearer(auto_error=False)

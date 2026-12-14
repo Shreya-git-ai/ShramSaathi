@@ -1,47 +1,38 @@
 # ShramSaathi
 
-ShramSaathi connects daily-wage workers with local employers. The React/Vite frontend uses a FastAPI API and PostgreSQL as the source of truth for accounts, profiles, jobs, applications, hiring requests, ratings, and complaints. Matching scores use skills (35%), distance (25%), wage (15%), availability (15%), and ratings (10%).
+ShramSaathi connects daily-wage workers with local employers. The React/Vite frontend uses a FastAPI API and SQLite for accounts, profiles, jobs, applications, hiring requests, ratings, and complaints. Matching scores use skills (35%), distance (25%), wage (15%), availability (15%), and ratings (10%).
 
 ## Local development on Windows
 
-Use Python 3.11 or 3.12 and Node.js 20.19+ or 22.12+. The backend does not load `.env` files automatically; set the environment variables in the same PowerShell session where Alembic, seed, or Uvicorn runs.
+Use Python 3.11 or 3.12 and Node.js 20.19+ or 22.12+.
 
-Start PostgreSQL from the repository root:
-
-```powershell
-docker compose up -d postgres
-```
-
-Create the Python environment and install backend dependencies:
+In PowerShell, from the repository root, prepare and start the backend:
 
 ```powershell
 cd backend
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-$env:DATABASE_URL='postgresql+psycopg://postgres:postgres@localhost:5432/shramsaathi'
-$env:JWT_SECRET_KEY='replace-with-a-random-secret-of-at-least-32-characters'
-$env:COOKIE_SECURE='false'
-$env:FRONTEND_ORIGINS='http://localhost:5173,http://localhost:8443'
 $env:APP_ENV='development'
 alembic -c alembic.ini upgrade head
 python seed.py
-uvicorn app.main:app --reload --port 8000
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-In a second terminal from the repository root:
+The default database is `backend/shramsaathi.db`. You can skip `alembic` and `seed.py` for a blank prototype: the API creates missing tables at startup. The database file is retained across restarts. Set `DATABASE_URL` only if you want to use another local SQLite file. Local development uses a built-in signing key and non-secure cookies; set a random `JWT_SECRET_KEY` and `COOKIE_SECURE=true` for a shared HTTPS environment.
+
+In a second PowerShell terminal from the repository root, start the frontend:
 
 ```powershell
-Copy-Item .env.example .env.local
 npm ci
-npm run dev
+npm run dev -- --host 127.0.0.1 --port 8443
 ```
 
-Open the URL printed by Vite (the Figma workspace config defaults to port 8443). The API docs are at <http://localhost:8000/docs>. `.env.local` sets `VITE_API_URL`; the browser uses HttpOnly access and refresh cookies and does not store credentials in local storage.
+Open <http://localhost:8443>. Vite proxies `/api` requests to `http://127.0.0.1:8000`, so the browser uses same-origin requests and the local HttpOnly access and refresh cookies. The API docs are at <http://127.0.0.1:8000/docs>.
 
 ## Demo accounts
 
-Run `backend/seed.py` only after migrations with `APP_ENV=development`. It is safe to rerun locally and uses `DemoPass123!` for these accounts:
+Run `backend/seed.py` after the migration with `APP_ENV=development`. It is safe to rerun locally and uses `DemoPass123!` for these accounts:
 
 - Admin: `admin@demo.local`
 - Workers: `ravi@demo.local`, `sita@demo.local`, `arjun@demo.local`
@@ -51,13 +42,11 @@ Change demo passwords before using a shared environment.
 
 ## Verification
 
-Backend tests use an in-memory SQLite database and do not need Docker or PostgreSQL. After installing `backend/requirements.txt`, run from `backend`:
+Backend tests use in-memory SQLite and do not need Docker or PostgreSQL. From `backend`:
 
 ```powershell
 python -m pytest -q
 ```
-
-The tests cover cookie authentication, refresh rotation and logout revocation, worker/employer/admin access rules, application and direct-hire journeys, job lifecycle transitions, capacity, ratings, complaints, and verification. PostgreSQL migrations still need to be applied to a live PostgreSQL instance to verify that database engine path.
 
 Run frontend checks from the repository root:
 
@@ -66,7 +55,7 @@ npx tsc --noEmit
 npm run build
 ```
 
-The browser-based Playwright suite has not been added or run in the current restricted environment. To enable browser testing, install `@playwright/test`, install Chromium with `npx playwright install chromium`, then add and run the browser journey suite against the running API and frontend.
+The tests cover cookie authentication, refresh rotation and logout revocation, worker/employer/admin access rules, application and direct-hire journeys, job lifecycle transitions, capacity, ratings, complaints, and verification.
 
 ## Main API areas
 

@@ -90,7 +90,7 @@ def test_full_multi_worker_employer_admin_journey_and_permissions(client):
     assert client.post("/api/complaints", json={"category": "Workplace issue", "description": "Invalid unrelated report.", "job_id": 999999}).status_code == 404
 
     client.post("/api/auth/login", json={"email": employer_account["email"], "password": employer_account["password"]})
-    assert client.patch(f"/api/jobs/{job_id}", json={"title": "Edit after completion", "description": "This should be rejected.", "skills": ["mason"], "location": "Hebbal", "wage": 900, "start_date": (date.today() + timedelta(days=2)).isoformat(), "duration": "Full day", "workers_needed": 2}).status_code == 409
+    assert client.put(f"/api/jobs/{job_id}", json={"title": "Edit after completion", "description": "This should be rejected.", "skills": ["mason"], "location": "Hebbal", "wage": 900, "start_date": (date.today() + timedelta(days=2)).isoformat(), "duration": "Full day", "workers_needed": 2}).status_code == 409
     assert client.get("/api/complaints").json() == []
 
     # The employer may rate every accepted worker on the same completed job.
@@ -145,5 +145,5 @@ def test_direct_hire_acceptance_completion_and_pair_rating(client):
     assert client.get("/api/hiring-requests").json()[0]["phone"] is not None
     assert client.post(f"/api/jobs/{job['id']}/complete").status_code == 200
     assert client.post("/api/ratings", json={"job_id": job["id"], "to_user_id": worker_user["id"], "stars": 5}).status_code == 201
-    assert client.get("/api/ratings").json()["given"] == [{"job_id": job["id"], "to_user_id": worker_user["id"]}]
+    assert client.get("/api/ratings").json()["given"] == [{"job_id": int(job["id"]), "to_user_id": worker_user["id"]}]
     assert employer_user["id"] != worker_user["id"]

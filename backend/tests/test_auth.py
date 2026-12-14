@@ -28,7 +28,7 @@ def test_invalid_credentials_and_unauthenticated(client):
 def test_role_boundaries(client):
     register(client,worker()); login(client,worker())
     assert client.get("/api/employers/me").status_code==403
-    client.post("/api/auth/logout")
+    assert client.post("/api/auth/logout").status_code==204
     register(client,employer()); login(client,employer())
     assert client.get("/api/workers/me").status_code==403
 
@@ -40,7 +40,7 @@ def test_refresh_rotation_and_logout_revocation(client):
     client.cookies.set("refresh_token",old_refresh)
     assert client.post("/api/auth/refresh").status_code==401
     client.cookies.clear(); login(client,worker()); fresh=client.cookies.get("refresh_token")
-    client.post("/api/auth/logout"); client.cookies.set("refresh_token",fresh)
+    assert client.post("/api/auth/logout").status_code==204; client.cookies.set("refresh_token",fresh)
     assert client.post("/api/auth/refresh").status_code==401
 
 def test_expired_jwt(client):

@@ -32,7 +32,12 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   }
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new Error(typeof body.detail === "string" ? body.detail : "The request could not be completed.");
+    if (typeof body.detail === "string") throw new Error(body.detail);
+    if (Array.isArray(body.detail)) {
+      const messages = body.detail.map((item: { msg?: string }) => item.msg).filter(Boolean);
+      if (messages.length) throw new Error(messages.join(" "));
+    }
+    throw new Error(`Request failed (${response.status}). Please try again or check the API server.`);
   }
   return response.status === 204 ? undefined as T : response.json();
 }

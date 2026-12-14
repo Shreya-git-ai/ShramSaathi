@@ -1,4 +1,5 @@
 import os
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from math import asin, cos, radians, sin, sqrt
 import jwt
@@ -14,8 +15,14 @@ from . import auth, models, schemas
 from .database import Base, engine, get_db
 
 origins=[x.strip() for x in os.environ.get("FRONTEND_ORIGINS", "http://localhost:5173,http://localhost:8443").split(",") if x.strip()]
-app=FastAPI(title="ShramSaathi API", version="1.0.0")
-app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True, allow_methods=["GET","POST","PUT","PATCH"], allow_headers=["Content-Type","Authorization"])
+
+@asynccontextmanager
+async def lifespan(_app):
+    Base.metadata.create_all(bind=engine)
+    yield
+
+app=FastAPI(title="ShramSaathi API", version="1.0.0", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True, allow_methods=["GET","POST","PUT","PATCH","DELETE"], allow_headers=["Content-Type","Authorization"])
 limiter=Limiter(key_func=get_remote_address); app.state.limiter=limiter; app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 def safe_user(user): return {"id":user.id,"full_name":user.full_name,"email":user.email,"phone":user.phone,"role":user.role,"is_verified":user.is_verified}
@@ -71,7 +78,9 @@ def logout(request: Request, response: Response, db: Session=Depends(get_db)):
             claims=jwt.decode(token,auth.SECRET,algorithms=[auth.ALGORITHM]); session=db.get(models.RefreshSession,claims.get("jti"))
             if session: db.delete(session); db.commit()
         except jwt.PyJWTError: pass
-    auth.clear_cookies(response); return response
+    auth.clear_cookies(response)
+    response.status_code = 204
+    return response
 
 @app.get("/api/auth/me")
 def me(user: models.User=Depends(auth.current_user)): return safe_user(user)

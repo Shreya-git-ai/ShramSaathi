@@ -8,18 +8,28 @@ depends_on = None
 
 
 def upgrade():
-    op.create_check_constraint("ck_jobs_status", "jobs", "status IN ('open','in_progress','completed','cancelled')")
-    op.create_check_constraint("ck_jobs_pay_capacity", "jobs", "wage > 0 AND workers_needed > 0")
-    op.create_check_constraint("ck_job_applications_status", "job_applications", "status IN ('pending','accepted','rejected','withdrawn')")
-    op.create_check_constraint("ck_hiring_requests_status", "hiring_requests", "status IN ('pending','accepted','rejected')")
-    op.create_check_constraint("ck_ratings_stars", "ratings", "stars >= 1 AND stars <= 5")
-    op.create_check_constraint("ck_complaints_status", "complaints", "status IN ('open','resolved')")
+    with op.batch_alter_table("jobs") as batch:
+        batch.create_check_constraint("ck_jobs_status", "status IN ('open','in_progress','completed','cancelled')")
+        batch.create_check_constraint("ck_jobs_pay_capacity", "wage > 0 AND workers_needed > 0")
+    with op.batch_alter_table("job_applications") as batch:
+        batch.create_check_constraint("ck_job_applications_status", "status IN ('pending','accepted','rejected','withdrawn')")
+    with op.batch_alter_table("hiring_requests") as batch:
+        batch.create_check_constraint("ck_hiring_requests_status", "status IN ('pending','accepted','rejected')")
+    with op.batch_alter_table("ratings") as batch:
+        batch.create_check_constraint("ck_ratings_stars", "stars >= 1 AND stars <= 5")
+    with op.batch_alter_table("complaints") as batch:
+        batch.create_check_constraint("ck_complaints_status", "status IN ('open','resolved')")
 
 
 def downgrade():
-    op.drop_constraint("ck_complaints_status", "complaints", type_="check")
-    op.drop_constraint("ck_ratings_stars", "ratings", type_="check")
-    op.drop_constraint("ck_hiring_requests_status", "hiring_requests", type_="check")
-    op.drop_constraint("ck_job_applications_status", "job_applications", type_="check")
-    op.drop_constraint("ck_jobs_pay_capacity", "jobs", type_="check")
-    op.drop_constraint("ck_jobs_status", "jobs", type_="check")
+    with op.batch_alter_table("complaints") as batch:
+        batch.drop_constraint("ck_complaints_status", type_="check")
+    with op.batch_alter_table("ratings") as batch:
+        batch.drop_constraint("ck_ratings_stars", type_="check")
+    with op.batch_alter_table("hiring_requests") as batch:
+        batch.drop_constraint("ck_hiring_requests_status", type_="check")
+    with op.batch_alter_table("job_applications") as batch:
+        batch.drop_constraint("ck_job_applications_status", type_="check")
+    with op.batch_alter_table("jobs") as batch:
+        batch.drop_constraint("ck_jobs_pay_capacity", type_="check")
+        batch.drop_constraint("ck_jobs_status", type_="check")
