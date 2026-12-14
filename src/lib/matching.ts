@@ -49,6 +49,12 @@ function skillScore(jobSkills: Skill[], workerSkills: Skill[]) {
 }
 
 export function scoreWorker(job: Job, worker: Worker) {
+  if (job.matchScore !== undefined && job.matchFactors) {
+    return { total: job.matchScore, breakdown: job.matchFactors, reasons: [job.matchExplanation ?? "Ranked by the ShramSaathi weighted matching score"] };
+  }
+  if (worker.matchScore !== undefined && worker.matchFactors) {
+    return { total: worker.matchScore, breakdown: worker.matchFactors, reasons: [worker.matchExplanation ?? "Ranked by the ShramSaathi weighted matching score"] };
+  }
   const distanceKm = haversine(job.area, worker.area);
   const breakdown: MatchBreakdown = {
     skill: clamp(skillScore(job.skills, worker.skills)),

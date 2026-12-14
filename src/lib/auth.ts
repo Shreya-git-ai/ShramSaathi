@@ -1,4 +1,4 @@
-export type AuthRole = "worker" | "employer";
+export type AuthRole = "worker" | "employer" | "admin";
 export type AuthUser = { id: number; full_name: string; email: string; phone: string; role: AuthRole; is_verified: boolean };
 const base = import.meta.env.VITE_API_URL ?? "";
 
@@ -18,4 +18,8 @@ export const authApi = {
   me: () => request<AuthUser>("/api/auth/me"),
   refresh: () => request<{ user: AuthUser }>("/api/auth/refresh", { method: "POST" }),
   logout: () => request<void>("/api/auth/logout", { method: "POST" }),
+  getWorkerProfile: () => request<any>("/api/workers/me"),
+  saveWorkerProfile: (body: Record<string, unknown>) => request<any>("/api/workers/me", { method: "PUT", body: JSON.stringify(body) }),
+  getEmployerProfile: () => request<any>("/api/employers/me"),
+  saveEmployerProfile: (body: Record<string, unknown>) => request<any>("/api/employers/me", { method:"PUT", body:JSON.stringify(body) }),
 };

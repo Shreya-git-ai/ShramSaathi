@@ -50,7 +50,7 @@ import {
   jobs as seedJobs,
   workers as seedWorkers,
 } from "./data/mock";
-import { acceptJob, getAdminStats, getJobs, getWorkers, postJob, rejectJob } from "./lib/api";
+import { acceptJob, completeJob, decideApplication, decideHiringRequest, getAdminStats, getAdminUsers, getApplications, getComplaints, getHiringRequests, getJobs, getWorkers, postJob, rejectJob, reportComplaint, resolveComplaint, sendHiringRequest, setVerified, submitRating, updateJobStatus, type AdminComplaint, type AdminUser, type EmployerApplication, type HiringRequest } from "./lib/api";
 import { rankJobsForWorker, rankWorkers, scoreWorker, type MatchBreakdown } from "./lib/matching";
 import type { AdminStats, Job, Skill, Worker } from "./types";
 import { authApi, type AuthRole, type AuthUser } from "./lib/auth";
@@ -466,12 +466,12 @@ function AuthScreen({ role, onBack, onAuthenticated }: { role: AuthRole; onBack:
   return <main className="min-h-screen bg-[#FFFBF5] px-5 py-8"><div className="mx-auto max-w-md">
     <button onClick={onBack} className="mb-5 min-h-11 font-bold text-[#2B2D6E]">← Back</button>
     <section className="rounded-3xl bg-white p-6 shadow-lg ring-1 ring-[#E7E0D7] sm:p-8">
-      <div className="mb-6"><p className="font-bold text-[#8A5700]">ShramSaathi · {role === "worker" ? "Worker" : "Employer"}</p><h1 className="mt-2 text-3xl font-black text-[#2B2D6E]">{registering ? "Create your account" : "Welcome back"}</h1><p className="mt-2 text-sm font-medium text-[#777184]">{registering ? "Create a secure account to get started." : "Sign in to continue to your dashboard."}</p></div>
+      <div className="mb-6"><p className="font-bold text-[#8A5700]">ShramSaathi · {role === "worker" ? "Worker" : role === "employer" ? "Employer" : "Admin"}</p><h1 className="mt-2 text-3xl font-black text-[#2B2D6E]">{registering ? "Create your account" : "Welcome back"}</h1><p className="mt-2 text-sm font-medium text-[#777184]">{registering ? "Create a secure account to get started." : "Sign in to continue to your dashboard."}</p></div>
       <form onSubmit={submit} className="space-y-4">{fields.map(([key, label, type]) => <label key={key} className="block text-sm font-bold text-[#373346]">{label}<input required type={type ?? "text"} minLength={key.includes("password") ? 12 : undefined} autoComplete={key === "password" ? (registering ? "new-password" : "current-password") : key === "email" ? "email" : undefined} value={values[key] ?? ""} onChange={set(key)} className="mt-1 min-h-12 w-full rounded-xl border-2 border-[#E7E0D7] px-3 outline-none focus:border-[#2B2D6E]" /></label>)}
         {error && <p role="alert" className="rounded-xl bg-[#FFF1EF] p-3 text-sm font-bold text-[#B42318]">{error}</p>}
         <Button type="submit" disabled={busy} className="w-full">{busy ? "Please wait…" : registering ? "Create account" : "Sign in"}</Button>
       </form>
-      <p className="mt-5 text-center text-sm font-semibold text-[#625D67]">{registering ? "Already have an account?" : "New to ShramSaathi?"} <button onClick={() => { setError(""); setRegistering(!registering); }} className="font-black text-[#2B2D6E] underline">{registering ? "Sign in" : "Create account"}</button></p>
+      {role !== "admin" && <p className="mt-5 text-center text-sm font-semibold text-[#625D67]">{registering ? "Already have an account?" : "New to ShramSaathi?"} <button onClick={() => { setError(""); setRegistering(!registering); }} className="font-black text-[#2B2D6E] underline">{registering ? "Sign in" : "Create account"}</button></p>}
     </section></div></main>;
 }
 
@@ -791,11 +791,15 @@ function WorkerApp({
   language,
   setLanguage,
   profile,
+  user,
+  onSaveProfile,
   onExit,
 }: {
   language: Language;
   setLanguage: (l: Language) => void;
   profile: ProfileDraft;
+  user: AuthUser;
+  onSaveProfile: (draft: ProfileDraft) => Promise<void>;
   onExit: () => void;
 }) {
   const t = copy[language];
@@ -805,8 +809,11 @@ function WorkerApp({
   const [detail, setDetail] = useState<Job | null>(null);
   const [filters, setFilters] = useState<string[]>([]);
   const [message, setMessage] = useState("");
+  const [applications, setApplications] = useState<EmployerApplication[]>([]);
+  const [requests, setRequests] = useState<HiringRequest[]>([]);
   const worker: Worker = {
-    ...seedWorkers[0],
+    id: String(user.id), name: user.full_name, avatar: user.full_name.split(/\s+/).map((part) => part[0]).join("").slice(0, 2), phone: user.phone,
+    jobsCompleted: 0, rating: 0, verified: user.is_verified,
     skills: profile.skills,
     area: AREAS[profile.areaName],
     maxTravelKm: profile.maxTravelKm,
@@ -814,16 +821,14 @@ function WorkerApp({
     availableDates: profile.availableDates,
   };
   useEffect(() => {
-    getJobs()
-      .then(setJobs)
-      .finally(() => setLoading(false));
+    Promise.all([getJobs(), getApplications(), getHiringRequests()]).then(([j,a,r]) => { setJobs(j); setApplications(a); setRequests(r); }).catch((error) => setMessage(error.message)).finally(() => setLoading(false));
   }, []);
   let ranked = rankJobsForWorker(worker, jobs).filter(({ job }) => job.status === "Open");
   if (filters.includes("Today")) ranked = ranked.filter(({ job }) => job.date === today);
   if (filters.includes("Within 5 km"))
     ranked = ranked.filter(({ score }) => score.breakdown.distanceKm <= 5);
   if (filters.includes("Highest pay")) ranked = [...ranked].sort((a, b) => b.job.wage - a.job.wage);
-  const accepted = jobs.filter((job) => job.status === "Worker accepted");
+  const accepted = jobs.filter((job) => job.status === "Worker accepted" || job.status === "Completed");
   const toggleFilter = (filter: string) =>
     setFilters(
       filters.includes(filter) ? filters.filter((item) => item !== filter) : [...filters, filter],
@@ -831,10 +836,10 @@ function WorkerApp({
   const handleAccept = async (job: Job) => {
     await acceptJob(job.id);
     setJobs(
-      jobs.map((item) => (item.id === job.id ? { ...item, status: "Worker accepted" } : item)),
+      jobs.map((item) => (item.id === job.id ? { ...item, status: "Applied" } : item)),
     );
     setDetail(null);
-    setMessage("Job accepted! Employer will contact you.");
+    setMessage("Application sent. The employer will review it.");
     setTimeout(() => setMessage(""), 3000);
   };
   const handleReject = async (job: Job) => {
@@ -914,8 +919,8 @@ function WorkerApp({
             )}
           </>
         )}
-        {tab === "profile" && <WorkerProfile worker={worker} t={t} onExit={onExit} />}
-        {tab === "work" && <MyWork jobs={accepted} t={t} />}
+        {tab === "profile" && <WorkerProfile worker={worker} profile={profile} t={t} onSave={onSaveProfile} onExit={onExit} />}
+        {tab === "work" && <><MyWork jobs={accepted} t={t} /><WorkerActions applications={applications} requests={requests} jobs={accepted} onDecision={async (id,status) => { await decideHiringRequest(id,status); setRequests(await getHiringRequests()); setJobs(await getJobs()); }} onRate={async (job,to,stars) => submitRating({id:"",fromId:String(user.id),toId:String(to),jobId:job,stars})} onComplaint={async (job,reason) => reportComplaint({id:"",jobId:job,reporterName:user.full_name,reason,status:"Open"})} /></>}
       </main>
       <WorkerBottomNav active={tab} setActive={setTab} t={t} />
     </div>
@@ -1035,13 +1040,20 @@ function JobDetail({
 
 function WorkerProfile({
   worker,
+  profile,
   t,
+  onSave,
   onExit,
 }: {
   worker: Worker;
+  profile: ProfileDraft;
   t: typeof copy.en;
+  onSave: (draft: ProfileDraft) => Promise<void>;
   onExit: () => void;
 }) {
+  const [draft,setDraft]=useState(profile);
+  const [saving,setSaving]=useState(false);
+  const [message,setMessage]=useState("");
   return (
     <div>
       <div className="rounded-2xl bg-[#2B2D6E] p-6 text-white">
@@ -1078,6 +1090,14 @@ function WorkerProfile({
           <span className="font-bold text-[#6D6875]">{t.expected}</span>
           <strong className="text-xl text-[#16855B]">₹{worker.expectedWage}</strong>
         </div>
+        <h3 className="mt-5 font-black">Update profile</h3>
+        <SkillGrid selected={draft.skills} onToggle={(skill)=>setDraft({...draft,skills:draft.skills.includes(skill)?draft.skills.filter((s)=>s!==skill):[...draft.skills,skill]})}/>
+        <label className="mt-4 block font-bold">Area<select className="mt-2 min-h-12 w-full rounded-xl border p-3" value={draft.areaName} onChange={(e)=>setDraft({...draft,areaName:e.target.value})}>{Object.keys(AREAS).map((area)=><option key={area}>{area}</option>)}</select></label>
+        <label className="mt-4 block font-bold">Maximum travel (km)<input className="mt-2 min-h-12 w-full rounded-xl border p-3" type="number" min="1" max="200" value={draft.maxTravelKm} onChange={(e)=>setDraft({...draft,maxTravelKm:Number(e.target.value)})}/></label>
+        <label className="mt-4 block font-bold">Expected daily wage<input className="mt-2 min-h-12 w-full rounded-xl border p-3" type="number" min="1" value={draft.expectedWage} onChange={(e)=>setDraft({...draft,expectedWage:Number(e.target.value)})}/></label>
+        <label className="mt-4 block font-bold">Available dates (comma separated, YYYY-MM-DD)<input className="mt-2 min-h-12 w-full rounded-xl border p-3" value={draft.availableDates.join(",")} onChange={(e)=>setDraft({...draft,availableDates:e.target.value.split(",").map((d)=>d.trim()).filter(Boolean)})}/></label>
+        {message&&<p role="status" className="mt-3 font-bold">{message}</p>}
+        <Button className="mt-4 w-full" disabled={saving||!draft.skills.length} onClick={async()=>{setSaving(true);try{await onSave(draft);setMessage("Profile saved.")}catch(e){setMessage(e instanceof Error?e.message:"Could not save profile.")}finally{setSaving(false)}}}>{saving?"Saving…":"Save profile"}</Button>
       </div>
       <Button variant="secondary" onClick={onExit} className="mt-6 w-full">
         Change role
@@ -1143,6 +1163,14 @@ function MyWork({ jobs, t }: { jobs: Job[]; t: typeof copy.en }) {
   );
 }
 
+function WorkerActions({applications,requests,jobs,onDecision,onRate,onComplaint}:{applications:EmployerApplication[];requests:HiringRequest[];jobs:Job[];onDecision:(id:number,status:"accepted"|"rejected")=>Promise<void>;onRate:(job:string,to:number,stars:number)=>Promise<void>;onComplaint:(job:string,reason:string)=>Promise<void>}){
+ const [stars,setStars]=useState(5);const [reason,setReason]=useState("");const [message,setMessage]=useState("");
+ const [complaints,setComplaintRows]=useState<AdminComplaint[]>([]);
+ useEffect(()=>{getComplaints().then(setComplaintRows).catch(()=>{})},[]);
+ const act=async(fn:()=>Promise<void>,success:string,refreshComplaints=false)=>{try{await fn();setMessage(success);if(refreshComplaints)setComplaintRows(await getComplaints())}catch(e){setMessage(e instanceof Error?e.message:"Action failed")}};
+ return <section className="mt-6 space-y-3"><h3 className="text-xl font-black">Applications & requests</h3>{message&&<p role="status" className="rounded-xl bg-[#E9F8F1] p-3 font-bold">{message}</p>}{applications.map((a)=><article key={`a${a.id}`} className="rounded-2xl bg-white p-4 ring-1 ring-[#E6DFD6]"><p className="font-black">{a.job_title}</p><p className="text-sm">Application: {a.status}</p></article>)}{requests.filter((r)=>r.status==="pending").map((r)=><article key={`r${r.id}`} className="rounded-2xl bg-white p-4 ring-1 ring-[#E6DFD6]"><p className="font-black">Request: {r.job_title}</p><p className="text-sm">From {r.employer_name}</p><div className="mt-2 flex gap-2"><Button onClick={()=>void act(()=>onDecision(r.id,"accepted"),"Request accepted")}>Accept</Button><Button variant="danger" onClick={()=>void act(()=>onDecision(r.id,"rejected"),"Request declined")}>Reject</Button></div></article>)}{jobs.filter((j)=>j.status==="Completed").map((job)=><article key={`c${job.id}`} className="rounded-2xl bg-white p-4 ring-1 ring-[#E6DFD6]"><p className="font-black">Rate {job.employerName} · {job.title}</p><label className="mt-2 block">Stars <select className="ml-2 rounded border p-2" value={stars} onChange={(e)=>setStars(Number(e.target.value))}>{[1,2,3,4,5].map((n)=><option key={n}>{n}</option>)}</select></label><Button className="mt-2 w-full" onClick={()=>void act(()=>onRate(job.id,Number(job.employerId),stars),"Rating submitted")}>Submit rating</Button><textarea className="mt-3 min-h-20 w-full rounded-xl border p-3" value={reason} onChange={(e)=>setReason(e.target.value)} placeholder="Complaint details"/><Button variant="danger" className="mt-2 w-full" onClick={()=>void act(()=>onComplaint(job.id,reason),"Complaint submitted",true)}>Submit complaint</Button></article>)}<h3 className="mt-6 text-lg font-black">My complaints</h3>{complaints.map((c)=><p key={c.id} className="rounded-xl bg-white p-3 text-sm font-semibold">{c.category}: {c.description} · {c.status}</p>)}</section>;
+}
+
 function EmptyState({ text }: { text: string }) {
   return (
     <div className="rounded-2xl border-2 border-dashed border-[#DCD5CC] p-10 text-center">
@@ -1180,9 +1208,12 @@ function EmployerApp({
     workersNeeded: 1,
   });
   const [postedJob, setPostedJob] = useState<Job | null>(null);
-  const [jobs, setJobs] = useState<Job[]>(seedJobs.filter((job) => job.employerId === "e1"));
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [applications, setApplications] = useState<EmployerApplication[]>([]);
+  const [hiringRequests,setHiringRequests]=useState<HiringRequest[]>([]);
+  useEffect(() => { getJobs().then(setJobs).catch((e) => window.alert(e.message)); getApplications().then(setApplications).catch((e) => window.alert(e.message)); getHiringRequests().then(setHiringRequests).catch((e)=>window.alert(e.message)); }, []);
   const submit = async () => {
-    const employer = employers[0];
+    if (!draft.skills.length) { window.alert("Choose at least one skill."); return; }
     const job = await postJob({
       title: `${labelSkill(draft.skills[0])} needed`,
       skills: draft.skills,
@@ -1191,10 +1222,10 @@ function EmployerApp({
       duration: draft.duration,
       wage: draft.wage,
       workersNeeded: draft.workersNeeded,
-      employerId: employer.id,
-      employerName: employer.name,
-      employerRating: employer.rating,
-      employerVerified: true,
+      employerId: "",
+      employerName: "",
+      employerRating: 0,
+      employerVerified: false,
       description: `${draft.duration} work in ${draft.areaName}.`,
       status: "Open",
     });
@@ -1206,18 +1237,20 @@ function EmployerApp({
     { id: "post", label: "Post Job", icon: Plus },
     { id: "jobs", label: "My Jobs", icon: BriefcaseBusiness },
     { id: "workers", label: "Workers", icon: UsersRound },
+    { id: "profile", label: "Profile", icon: UserRound },
   ];
   return (
     <div className="min-h-screen bg-[#FFFBF5] pb-24">
       <AppHeader language={language} setLanguage={setLanguage} title="Employer" />
       <main className="mx-auto max-w-2xl px-4 py-6">
         {tab === "post" && <PostJob draft={draft} setDraft={setDraft} onSubmit={submit} />}
+        {tab === "profile" && <EmployerProfileForm />}
         {tab === "workers" && postedJob ? (
-          <RankedWorkers job={postedJob} />
+          <RankedWorkers job={postedJob} onSend={async(workerIds)=>{await Promise.all(workerIds.map((id)=>sendHiringRequest(postedJob.id,id)));setHiringRequests(await getHiringRequests());}} />
         ) : tab === "workers" ? (
           <EmptyState text="Post a job to see matching workers" />
         ) : null}
-        {tab === "jobs" && <EmployerJobs jobs={jobs} onExit={onExit} />}
+        {tab === "jobs" && <EmployerJobs jobs={jobs} applications={applications} requests={hiringRequests} onDecision={async (id, status) => { await decideApplication(id, status); setApplications(await getApplications()); setJobs(await getJobs()); }} onJobStatus={async(job,status)=>{if(status==="completed")await completeJob(job);else await updateJobStatus(job,status);setJobs(await getJobs());}} onExit={onExit} />}
       </main>
       <nav className="fixed inset-x-0 bottom-0 z-30 border-t bg-white p-2">
         <div className="mx-auto flex max-w-2xl justify-around">
@@ -1235,6 +1268,13 @@ function EmployerApp({
       </nav>
     </div>
   );
+}
+
+function EmployerProfileForm(){
+ const [profile,setProfile]=useState({business_name:"",business_location:"",description:""});const [status,setStatus]=useState("");
+ useEffect(()=>{authApi.getEmployerProfile().then((p)=>setProfile({business_name:p.business_name,business_location:p.business_location,description:p.description??""})).catch((e)=>setStatus(e.message))},[]);
+ const change=(key:keyof typeof profile)=>(e:React.ChangeEvent<HTMLInputElement|HTMLTextAreaElement>)=>setProfile({...profile,[key]:e.target.value});
+ return <section className="rounded-2xl bg-white p-5 ring-1 ring-[#E6DFD6]"><h1 className="text-2xl font-black">Employer profile</h1>{(["business_name","business_location"] as const).map((key)=><label key={key} className="mt-4 block font-bold">{key.replace("_"," ")}<input className="mt-2 min-h-12 w-full rounded-xl border p-3" value={profile[key]} onChange={change(key)}/></label>)}<label className="mt-4 block font-bold">Description<textarea className="mt-2 min-h-24 w-full rounded-xl border p-3" value={profile.description} onChange={change("description")}/></label><p className="mt-3 font-semibold">Verification: {status||"Loaded"}</p><Button className="mt-4 w-full" onClick={()=>void authApi.saveEmployerProfile(profile).then(()=>setStatus("Profile saved" )).catch((e)=>setStatus(e.message))}>Save profile</Button></section>;
 }
 
 function PostJob({
@@ -1385,14 +1425,15 @@ const breakdownItems: {
   { key: "rating", label: "Rating", weight: 10 },
 ];
 
-function RankedWorkers({ job }: { job: Job }) {
+function RankedWorkers({ job, onSend }: { job: Job; onSend:(workerIds:string[])=>Promise<void> }) {
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState<string[]>([]);
   const [shortlist, setShortlist] = useState<Worker[]>([]);
   const [sent, setSent] = useState(false);
+  const [error,setError]=useState("");
   useEffect(() => {
-    getWorkers()
+    getWorkers(job.id)
       .then(setWorkers)
       .finally(() => setLoading(false));
   }, []);
@@ -1425,7 +1466,7 @@ function RankedWorkers({ job }: { job: Job }) {
               <p className="text-xs text-white/70">Phone hidden until accepted</p>
             </div>
             <Button
-              onClick={() => setSent(true)}
+              onClick={() => void onSend(shortlist.map((worker)=>worker.id)).then(()=>setSent(true)).catch((e)=>setError(e instanceof Error?e.message:"Could not send requests."))}
               className="ml-auto min-h-12 bg-[#F59E0B] px-3 text-sm text-[#332000] shadow-none"
             >
               {sent ? "Request sent" : "Send request"}
@@ -1535,11 +1576,12 @@ function RankedWorkers({ job }: { job: Job }) {
           })}
         </div>
       )}
+      {error&&<p role="alert" className="mt-3 rounded-xl bg-[#FFF1EF] p-3 font-bold text-[#B42318]">{error}</p>}
     </div>
   );
 }
 
-function EmployerJobs({ jobs, onExit }: { jobs: Job[]; onExit: () => void }) {
+function EmployerJobs({ jobs, applications, requests, onDecision, onJobStatus, onExit }: { jobs: Job[]; applications: EmployerApplication[]; requests:HiringRequest[]; onDecision: (id: number, status: "accepted" | "rejected") => void; onJobStatus:(job:string,status:"completed"|"cancelled"|"open")=>void; onExit: () => void }) {
   return (
     <div>
       <h1 className="mb-5 text-3xl font-black">My posted jobs</h1>
@@ -1559,10 +1601,17 @@ function EmployerJobs({ jobs, onExit }: { jobs: Job[]; onExit: () => void }) {
                 {job.status}
               </span>
             </div>
+            <div className="mt-3 flex flex-wrap gap-2">{job.status==="In progress"&&<Button className="min-h-11 px-3" onClick={()=>onJobStatus(job.id,"completed")}>Mark completed</Button>}{job.status==="Open"&&<Button variant="danger" className="min-h-11 px-3" onClick={()=>onJobStatus(job.id,"cancelled")}>Close job</Button>}{job.status==="Cancelled"&&<Button variant="secondary" className="min-h-11 px-3" onClick={()=>onJobStatus(job.id,"open")}>Reopen job</Button>}</div>
             <p className="mt-3 text-2xl font-black text-[#16855B]">₹{job.wage}</p>
           </article>
         ))}
       </div>
+      <h2 className="mb-3 mt-8 text-2xl font-black">Applications</h2>
+      <div className="space-y-3">
+        {applications.map((application) => <article key={application.id} className="rounded-2xl bg-white p-4 ring-1 ring-[#E6DFD6]"><div className="flex items-start justify-between gap-3"><div><h3 className="font-black">{application.worker_name}</h3><p className="text-sm font-semibold text-[#6D6875]">{application.job_title} · {application.status}</p>{application.phone && <p className="mt-1 text-sm font-bold">Contact: {application.phone}</p>}</div>{application.status === "pending" && <div className="flex gap-2"><Button className="min-h-11 px-3" onClick={() => onDecision(application.id, "accepted")}>Accept</Button><Button variant="danger" className="min-h-11 px-3" onClick={() => onDecision(application.id, "rejected")}>Reject</Button></div>}</div></article>)}
+        {!applications.length && <p className="rounded-2xl bg-white p-5 text-center font-semibold text-[#777184]">No applications yet.</p>}
+      </div>
+      <h2 className="mb-3 mt-8 text-2xl font-black">Hiring requests</h2><div className="space-y-3">{requests.map((r)=><article key={r.id} className="rounded-2xl bg-white p-4 ring-1 ring-[#E6DFD6]"><p className="font-black">{r.worker_name} · {r.job_title}</p><p className="text-sm font-semibold">{r.status}{r.phone?` · ${r.phone}`:" · Contact hidden until accepted"}</p></article>)}{!requests.length&&<p className="rounded-2xl bg-white p-5 text-center font-semibold text-[#777184]">No hiring requests yet.</p>}</div>
       <Button variant="secondary" onClick={onExit} className="mt-6 w-full">
         Change role
       </Button>
@@ -1580,23 +1629,22 @@ function AdminDashboard({
   onExit: () => void;
 }) {
   const [stats, setStats] = useState<AdminStats | null>(null);
-  const [queue, setQueue] = useState(seedWorkers.filter((worker) => !worker.verified).slice(0, 4));
-  const [complaints, setComplaints] = useState(seedComplaints);
+  const [adminUsers, setAdminUsers] = useState<AdminUser[]>([]);
+  const [complaints, setComplaints] = useState<AdminComplaint[]>([]);
   useEffect(() => {
     getAdminStats().then(setStats);
+    getComplaints().then(setComplaints);
+    getAdminUsers().then(setAdminUsers);
   }, []);
   const metrics = [
     ["Registered workers", stats?.workers ?? "—", UsersRound],
     ["Employers", stats?.employers ?? "—", BriefcaseBusiness],
     ["Jobs posted", stats?.jobsPosted ?? "—", CalendarDays],
-    ["Jobs filled", stats?.jobsFilled ?? "—", Check],
-    ["Avg. time to match", stats ? `${stats.avgMatchMinutes} min` : "—", Clock3],
+    ["Active jobs", stats?.activeJobs ?? "�", Check],
+    ["Completed jobs", stats?.jobsFilled ?? "—", CalendarDays],
+    ["Open complaints", stats?.pendingComplaints ?? "—", CircleHelp],
+    ["Pending verifications", stats?.pendingVerifications ?? "�", Clock3],
   ] as const;
-  const chartData = [
-    { method: "Weighted", accuracy: 91, distance: 82 },
-    { method: "Distance-only", accuracy: 63, distance: 94 },
-    { method: "Skill-only", accuracy: 76, distance: 58 },
-  ];
   return (
     <div className="min-h-screen bg-[#F7F4EF]">
       <AppHeader language={language} setLanguage={setLanguage} title="Safety dashboard" />
@@ -1610,7 +1658,7 @@ function AdminDashboard({
             Exit admin
           </Button>
         </div>
-        <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
           {metrics.map(([label, value, MetricIcon]) => (
             <div key={label} className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-[#E6DFD6]">
               <span className="grid size-11 place-items-center rounded-xl bg-[#EEEFFB] text-[#2B2D6E]">
@@ -1626,7 +1674,7 @@ function AdminDashboard({
             <div className="border-b p-5">
               <h2 className="text-xl font-black">Verification queue</h2>
               <p className="text-sm font-semibold text-[#777184]">
-                Review identity details before approval
+                Employer verification requests are counted below; document review is not available.
               </p>
             </div>
             <div className="overflow-x-auto">
@@ -1634,29 +1682,27 @@ function AdminDashboard({
                 <thead className="bg-[#F7F4EF] text-xs uppercase text-[#777184]">
                   <tr>
                     <th className="p-4">User</th>
-                    <th className="p-4">Area</th>
-                    <th className="p-4">ID type</th>
+                    <th className="p-4">Email</th>
+                    <th className="p-4">Verification</th>
                     <th className="p-4">Action</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {queue.map((worker, index) => (
+                  {adminUsers.map((worker) => (
                     <tr key={worker.id} className="border-t">
-                      <td className="p-4 font-black">{worker.name}</td>
-                      <td className="p-4 font-semibold">{worker.area.name}</td>
-                      <td className="p-4 font-semibold">
-                        {index % 2 ? "Voter ID • 3812" : "Aadhaar • 6729"}
-                      </td>
+                      <td className="p-4 font-black">{worker.full_name} · {worker.role}</td>
+                      <td className="p-4 font-semibold">{worker.email}</td>
+                      <td className="p-4 font-semibold">{worker.verification_status}</td>
                       <td className="p-4">
                         <div className="flex gap-2">
                           <button
-                            onClick={() => setQueue(queue.filter((item) => item.id !== worker.id))}
+                            onClick={() => void setVerified(worker.id,"verified").then(()=>getAdminUsers().then(setAdminUsers))}
                             className="min-h-10 rounded-xl bg-[#16855B] px-3 font-bold text-white"
                           >
                             Approve
                           </button>
                           <button
-                            onClick={() => setQueue(queue.filter((item) => item.id !== worker.id))}
+                            onClick={() => void setVerified(worker.id,"rejected").then(()=>getAdminUsers().then(setAdminUsers))}
                             className="min-h-10 rounded-xl bg-[#FFF1EF] px-3 font-bold text-[#B42318]"
                           >
                             Reject
@@ -1667,7 +1713,7 @@ function AdminDashboard({
                   ))}
                 </tbody>
               </table>
-              {!queue.length && (
+              {!adminUsers.length && (
                 <p className="p-8 text-center font-bold text-[#777184]">All caught up</p>
               )}
             </div>
@@ -1676,63 +1722,29 @@ function AdminDashboard({
             <h2 className="text-xl font-black">Open complaints</h2>
             <div className="mt-4 space-y-3">
               {complaints
-                .filter((item) => item.status === "Open")
+              .filter((item) => item.status === "open")
                 .map((complaint) => (
                   <div key={complaint.id} className="rounded-xl bg-[#FFF8E9] p-4">
                     <div className="flex justify-between">
-                      <strong>{complaint.reporterName}</strong>
+                      <strong>User #{complaint.user_id}</strong>
                       <span className="text-xs font-black text-[#A15D00]">OPEN</span>
                     </div>
-                    <p className="my-2 text-sm font-semibold text-[#625D67]">{complaint.reason}</p>
+                    <p className="my-2 text-sm font-semibold text-[#625D67]">{complaint.category}: {complaint.description}</p>
                     <button
-                      onClick={() =>
-                        setComplaints(
-                          complaints.map((item) =>
-                            item.id === complaint.id ? { ...item, status: "Resolved" } : item,
-                          ),
-                        )
-                      }
+                      onClick={() => void resolveComplaint(complaint.id).then(() => getComplaints().then(setComplaints))}
                       className="min-h-10 font-black text-[#2B2D6E]"
                     >
                       Mark resolved
                     </button>
                   </div>
                 ))}
-              {!complaints.some((item) => item.status === "Open") && (
+              {!complaints.some((item) => item.status === "open") && (
                 <p className="py-8 text-center font-bold text-[#777184]">No open complaints</p>
               )}
             </div>
           </section>
         </div>
-        <section className="mt-6 rounded-2xl bg-white p-5 shadow-sm ring-1 ring-[#E6DFD6]">
-          <h2 className="text-xl font-black">Matching quality comparison</h2>
-          <p className="mb-5 text-sm font-semibold text-[#777184]">
-            Higher score is better • Sample evaluation index
-          </p>
-          <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData} margin={{ left: -20, right: 8 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                <XAxis dataKey="method" tick={{ fontSize: 12, fontWeight: 700 }} />
-                <YAxis domain={[0, 100]} />
-                <Tooltip />
-                <Legend />
-                <Bar
-                  dataKey="accuracy"
-                  name="Match accuracy"
-                  fill="#2B2D6E"
-                  radius={[6, 6, 0, 0]}
-                />
-                <Bar
-                  dataKey="distance"
-                  name="Distance score"
-                  fill="#F59E0B"
-                  radius={[6, 6, 0, 0]}
-                />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </section>
+
         <Button variant="secondary" onClick={onExit} className="mt-6 w-full md:hidden">
           Exit admin
         </Button>
@@ -1747,23 +1759,24 @@ export default function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [language, setLanguage] = useState<Language>("en");
-  const [profile, setProfile] = useState<ProfileDraft | null>(() => {
-    try {
-      return JSON.parse(localStorage.getItem("shram-profile") ?? "null");
-    } catch {
-      return null;
-    }
-  });
+  const [profile, setProfile] = useState<ProfileDraft | null>(null);
   const [showSetup, setShowSetup] = useState(false);
   useEffect(() => {
     let active = true;
-    authApi.me().catch(() => authApi.refresh().then((result) => result.user)).then((user) => {
+    authApi.me().catch(() => authApi.refresh().then((result) => result.user)).then(async (user) => {
       if (active) { setAuthUser(user); setRole(user.role); }
+      if (user.role === "worker") {
+        const p = await authApi.getWorkerProfile();
+        if (active && p.skills?.length) {
+          setProfile({ skills: p.skills as Skill[], areaName: p.location, maxTravelKm: p.max_travel_km, expectedWage: p.expected_wage, availableDates: p.availability.split(",").filter(Boolean) });
+          if (!p.availability) setShowSetup(true);
+        }
+      }
     }).catch(() => {}).finally(() => { if (active) setAuthReady(true); });
     return () => { active = false; };
   }, []);
   const chooseRole = (next: Role) => {
-    if (next === "worker" || next === "employer") { setAuthRole(next); return; }
+    if (next === "worker" || next === "employer" || next === "admin") { setAuthRole(next); return; }
     setRole(next);
   };
   const exit = () => {
@@ -1787,7 +1800,7 @@ export default function App() {
         setLanguage={setLanguage}
         onExit={exit}
         onDone={(draft) => {
-          localStorage.setItem("shram-profile", JSON.stringify(draft));
+          void authApi.saveWorkerProfile({ location: draft.areaName, primary_skill: draft.skills[0], skills: draft.skills, max_travel_km: draft.maxTravelKm, expected_wage: draft.expectedWage, availability: draft.availableDates.join(","), latitude: AREAS[draft.areaName].lat, longitude: AREAS[draft.areaName].lng }).catch((error) => window.alert(error.message));
           setProfile(draft);
           setShowSetup(false);
         }}
@@ -1795,7 +1808,7 @@ export default function App() {
     );
   if (role === "worker" && authUser?.role === "worker" && profile)
     return (
-      <WorkerApp language={language} setLanguage={setLanguage} profile={profile} onExit={exit} />
+      <WorkerApp language={language} setLanguage={setLanguage} profile={profile} user={authUser} onSaveProfile={async (draft) => { await authApi.saveWorkerProfile({ location:draft.areaName, primary_skill:draft.skills[0], skills:draft.skills, max_travel_km:draft.maxTravelKm, expected_wage:draft.expectedWage, availability:draft.availableDates.join(","), latitude:AREAS[draft.areaName].lat, longitude:AREAS[draft.areaName].lng }); setProfile(draft); }} onExit={exit} />
     );
   if (role === "employer" && authUser?.role === "employer")
     return <EmployerApp language={language} setLanguage={setLanguage} onExit={exit} />;
