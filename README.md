@@ -1,66 +1,220 @@
 # ShramSaathi
 
-ShramSaathi connects daily-wage workers with local employers. The React/Vite frontend uses a FastAPI API and SQLite for accounts, profiles, jobs, applications, hiring requests, ratings, and complaints. Matching scores use skills (35%), distance (25%), wage (15%), availability (15%), and ratings (10%).
+**A local-first job marketplace prototype connecting workers with employers.**
 
-## Local development on Windows
+ShramSaathi is a web application designed to simplify job discovery and hiring through a structured platform where employers can post opportunities and workers can apply, track applications, and complete job engagements.
 
-Use Python 3.11 or 3.12 and Node.js 20.19+ or 22.12+.
+The project focuses on the core hiring lifecycle, from authentication and job posting to application management, completion, and ratings.
 
-In PowerShell, from the repository root, prepare and start the backend:
+## Features
+
+### Authentication
+- User registration and login.
+- JWT-based authentication.
+- Session restoration and logout.
+- Password hashing and protected routes.
+
+### Job Management
+- Employers can create and manage job listings.
+- Workers can browse available opportunities.
+- Job updates and lifecycle status management.
+
+### Applications and Hiring
+- Workers can apply for jobs.
+- Employers can review applications.
+- Application acceptance and job assignment workflows.
+
+### Job Completion and Trust
+- Job completion workflow.
+- User ratings after completed engagements.
+- Pairwise rating records to support trust and accountability.
+
+## Tech Stack
+
+| Layer | Technologies |
+|---|---|
+| Frontend | React, TypeScript, Vite |
+| Backend | Python, FastAPI |
+| Database | SQLite |
+| ORM | SQLAlchemy |
+| Migrations | Alembic |
+| Authentication | JWT, password hashing |
+| API Communication | REST APIs |
+| Testing | Pytest, HTTPX |
+
+## Project Structure
+
+```text
+ShramSaathi/
+│
+├── backend/
+│   ├── app/
+│   │   ├── main.py
+│   │   ├── database.py
+│   │   ├── auth.py
+│   │   ├── models.py
+│   │   └── schemas.py
+│   │
+│   ├── migrations/
+│   │   └── versions/
+│   │
+│   ├── tests/
+│   ├── requirements.txt
+│   ├── alembic.ini
+│   └── shramsaathi.db
+│
+├── src/
+│   └── lib/
+│       ├── api.ts
+│       └── http.ts
+│
+├── vite.config.ts
+├── package.json
+├── .env.example
+├── .gitignore
+└── README.md
+```
+
+## Getting Started
+
+### Prerequisites
+
+- Python 3.12+
+- Node.js and npm
+- Git
+
+### 1. Clone the repository
+
+```bash
+git clone https://github.com/Shreya-git-ai/ShramSaathi.git
+cd ShramSaathi
+```
+
+### 2. Backend setup
+
+Open a terminal in the project root:
 
 ```powershell
 cd backend
-py -3.12 -m venv .venv
+
+python -m venv .venv
+
 .\.venv\Scripts\Activate.ps1
+
 python -m pip install -r requirements.txt
-$env:APP_ENV='development'
-alembic -c alembic.ini upgrade head
-python seed.py
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-The default database is `backend/shramsaathi.db`. You can skip `alembic` and `seed.py` for a blank prototype: the API creates missing tables at startup. The database file is retained across restarts. Set `DATABASE_URL` only if you want to use another local SQLite file. Local development uses a built-in signing key and non-secure cookies; set a random `JWT_SECRET_KEY` and `COOKIE_SECURE=true` for a shared HTTPS environment.
-
-In a second PowerShell terminal from the repository root, start the frontend:
+Start the backend:
 
 ```powershell
-npm ci
+$env:APP_ENV = "development"
+
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Backend API:
+
+`http://127.0.0.1:8000`
+
+Interactive API documentation:
+
+`http://127.0.0.1:8000/docs`
+
+### 3. Frontend setup
+
+Open a second terminal in the project root:
+
+```powershell
+npm install
+
 npm run dev -- --host 127.0.0.1 --port 8443
 ```
 
-Open <http://localhost:8443>. Vite proxies `/api` requests to `http://127.0.0.1:8000`, so the browser uses same-origin requests and the local HttpOnly access and refresh cookies. The API docs are at <http://127.0.0.1:8000/docs>.
+Open the application:
 
-## Demo accounts
+`http://localhost:8443`
 
-Run `backend/seed.py` after the migration with `APP_ENV=development`. It is safe to rerun locally and uses `DemoPass123!` for these accounts:
+The Vite development server proxies `/api` requests to the backend running on port `8000`.
 
-- Admin: `admin@demo.local`
-- Workers: `ravi@demo.local`, `sita@demo.local`, `arjun@demo.local`
-- Employers: `shree@demo.local`, `meera@demo.local`
+## Database
 
-Change demo passwords before using a shared environment.
+ShramSaathi uses SQLite for local development.
 
-## Verification
+- Database file: `backend/shramsaathi.db`
+- No separate database server or PostgreSQL credentials are required.
+- Database tables are initialized by the application.
+- Alembic migrations are maintained for schema changes.
 
-Backend tests use in-memory SQLite and do not need Docker or PostgreSQL. From `backend`:
+The database file is generated locally and should not be committed to Git.
+
+## Running Tests
+
+From the project root:
 
 ```powershell
-python -m pytest -q
+python -m pytest backend\tests -v
 ```
 
-Run frontend checks from the repository root:
+To check the frontend TypeScript project:
 
 ```powershell
 npx tsc --noEmit
+```
+
+To build the frontend:
+
+```powershell
 npm run build
 ```
 
-The tests cover cookie authentication, refresh rotation and logout revocation, worker/employer/admin access rules, application and direct-hire journeys, job lifecycle transitions, capacity, ratings, complaints, and verification.
+## Core Workflow
 
-## Main API areas
+1. A user registers and logs into the application.
+2. An employer creates a job listing.
+3. A worker discovers and applies for an opportunity.
+4. The employer reviews and accepts an application.
+5. The job progresses through its lifecycle.
+6. The engagement is marked complete.
+7. Users can submit ratings for completed engagements.
 
-- `/api/auth`: registration, login, logout, refresh, current account
-- `/api/workers` and `/api/employers`: role-protected profiles and worker matching
-- `/api/jobs`, `/api/applications`, `/api/hiring-requests`: job and hiring lifecycle
-- `/api/ratings` and `/api/complaints`: trust and safety actions
-- `/api/admin`: statistics, user verification, complaint moderation
+## Local Development Notes
+
+- Run the backend and frontend in separate terminals.
+- Keep both development servers running while using the application.
+- The default local database is SQLite.
+- Local development configuration is provided through application defaults and `.env.example`.
+- Do not commit actual secrets, credentials, virtual environments, or local database files.
+- Existing PostgreSQL data is not automatically migrated into SQLite.
+
+## Current Status
+
+**Local prototype — functional and tested.**
+
+The current implementation has been verified for:
+
+- Backend startup and SQLite initialization.
+- User registration and authentication.
+- Job creation and application.
+- Application acceptance.
+- Job completion and ratings.
+- Session restoration and logout.
+- Data persistence after backend restart.
+
+Backend tests, TypeScript checks, and frontend production build have been run successfully.
+
+---
+
+## Future Improvements
+
+- More comprehensive worker and employer profile management.
+- Improved job discovery and matching.
+- Enhanced application tracking.
+- Stronger validation and error handling.
+- Additional automated integration and end-to-end tests.
+
+---
+
+## Repository
+
+[GitHub — ShramSaathi](https://github.com/Shreya-git-ai/ShramSaathi)
+
